@@ -166,6 +166,7 @@ private:
         explicit RestWindow(UiEngine* owner, bool isCard) : engine(owner), card(isCard) {}
         UiEngine* engine;
         bool card;
+        bool rightPressed = false;
         BYTE alpha = 0;
         theme::OverlayScene scene;
     };
@@ -251,10 +252,9 @@ private:
         return true;
     }
 
-    void releaseGdiplusIfIdle() {
+    void releaseVisualsIfIdle() {
         if (!mainWindow_ && overlays_.empty() && restCards_.empty()) {
             mainCache_.surface.clear();
-            gdiplus_.shutdown();
             if (trimmer_) trimmer_->touch();
         }
     }
@@ -558,7 +558,7 @@ private:
             nullptr, nullptr, instance_, this);
         if (!hwnd) {
             setVisualBusy(!overlays_.empty());
-            releaseGdiplusIfIdle();
+            releaseVisualsIfIdle();
             return;
         }
         fitMainWindow(hwnd, dpiFor(hwnd), nullptr);
@@ -615,53 +615,106 @@ private:
         }
         previousForeground_ = nullptr;
         setVisualBusy(mainWindow_ != nullptr);
-        releaseGdiplusIfIdle();
+        releaseVisualsIfIdle();
     }
 
-    static BOOL CALLBACK enumMonitorOverlayProc(HMONITOR, HDC, LPRECT rect, LPARAM lParam) {
+    static BOOL CALLBACK enumMonitorOverlayProc(HMONITOR monitor, HDC, LPRECT fallbackRect, LPARAM lParam) {
         auto* self = reinterpret_cast<UiEngine*>(lParam);
-        return self->createMonitorOverlay(rect);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        RECT bounds{};
+        if (monitor && GetMonitorInfoW(monitor, &info)) {
+            bounds = info.rcMonitor;
+        } else if (fallbackRect) {
+            bounds = *fallbackRect;
+        } else {
+            return TRUE;
+        }
+        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return TRUE;
+        return self->createMonitorOverlay(&bounds);
     }
 
     BOOL createMonitorOverlay(const RECT* rect) {
-        HWND owner = mainWindow_ ? mainWindow_ : hostWindow_;
-        HWND shade = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        const DWORD exStyle = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        const int w = rect->right - rect->left;
+        const int h = rect->bottom - rect->top;
+        // Keep shade unowned (nullptr): owning a popup to a hidden or minimized
+        // window causes Windows to suppress or demote the overlay on some setups.
+        HWND shade = CreateWindowExW(exStyle,
             OverlayClass, L"RestCue 休息遮罩", WS_POPUP,
-            rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
-            owner, nullptr, instance_, new RestWindow(this, false));
-        if (!shade) return TRUE;
+            rect->left, rect->top, w, h,
+            nullptr, nullptr, instance_, new RestWindow(this, false));
+        if (!shade) {
+            winshun::debug("RestCue: CreateWindowExW(Overlay) failed, err=" + std::to_string(GetLastError()));
+            return TRUE;
+        }
         SetLayeredWindowAttributes(shade, 0, 0, LWA_ALPHA);
+        SetWindowPos(shade, HWND_TOPMOST, rect->left, rect->top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        UpdateWindow(shade);
         overlays_.push_back(shade);
-        ShowWindow(shade, SW_SHOWNOACTIVATE);
 
         const auto bounds = theme::restCardBounds(*rect, dpiFor(shade));
-        HWND card = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        const int cw = bounds.right - bounds.left;
+        const int ch = bounds.bottom - bounds.top;
+        HWND card = CreateWindowExW(exStyle,
             RestCardClass, L"RestCue 休息倒计时", WS_POPUP,
-            bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+            bounds.left, bounds.top, cw, ch,
             shade, nullptr, instance_, new RestWindow(this, true));
         if (card) {
             updateRestCue(card, 0);
+            SetWindowPos(card, HWND_TOPMOST, bounds.left, bounds.top, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             restCards_.push_back(card);
-            ShowWindow(card, SW_SHOWNOACTIVATE);
+        } else {
+            winshun::debug("RestCue: CreateWindowExW(RestCard) failed, err=" + std::to_string(GetLastError()));
         }
         return TRUE;
     }
 
+    void raiseOverlaysTopmost() {
+        for (HWND hwnd : overlays_) {
+            if (IsWindow(hwnd)) {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+        for (HWND hwnd : restCards_) {
+            if (IsWindow(hwnd)) {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+    }
+
+    bool overlaysAlive() const {
+        if (overlays_.empty()) return false;
+        for (HWND hwnd : overlays_) {
+            if (!IsWindow(hwnd)) return false;
+        }
+        return true;
+    }
+
     void showOverlays() {
-        if (!ensureGdiplus()) return;
+        if (!ensureGdiplus()) {
+            winshun::debug("RestCue: GdiplusStartup failed");
+            return;
+        }
         setVisualBusy(true);
         previousForeground_ = GetForegroundWindow();
         overlayStarted_ = GetTickCount64();
+        lastTopmostRaise_ = overlayStarted_;
         lastOverlayFrame_ = 0;
         restoreSettingsAfterRest_ = mainWindow_ && IsWindowVisible(mainWindow_) && !IsIconic(mainWindow_);
         if (restoreSettingsAfterRest_) ShowWindow(mainWindow_, SW_HIDE);
         EnumDisplayMonitors(nullptr, nullptr, enumMonitorOverlayProc, reinterpret_cast<LPARAM>(this));
-        if (overlays_.empty() && restoreSettingsAfterRest_) {
-            ShowWindow(mainWindow_, SW_SHOWNOACTIVATE);
-            restoreSettingsAfterRest_ = false;
+        if (overlays_.empty()) {
+            winshun::debug("RestCue: showOverlays created 0 monitor overlays");
+            if (restoreSettingsAfterRest_) {
+                ShowWindow(mainWindow_, SW_SHOWNOACTIVATE);
+                restoreSettingsAfterRest_ = false;
+            }
             setVisualBusy(mainWindow_ != nullptr);
-            releaseGdiplusIfIdle();
+            releaseVisualsIfIdle();
+            return;
         }
+        raiseOverlaysTopmost();
     }
 
     void updateRestCue(HWND hwnd, BYTE alpha) {
@@ -745,24 +798,34 @@ private:
     }
 
     void refresh(bool forceStatusNotify = false) {
-        const auto now = GetTickCount64();
+        auto now = GetTickCount64();
         timer_.tick(now);
         const auto phase = timer_.phase();
         if (phase == Phase::Resting) {
-            if (overlays_.empty()) showOverlays();
-            const auto remaining = timer_.remaining(now);
-            const auto elapsed = now >= overlayStarted_ ? now - overlayStarted_ : 0;
-            const auto alpha = fadeAlpha(elapsed, remaining, timer_.restDuration(), settings_.opacity);
-            const auto frame = now / 100;
-            for (HWND hwnd : overlays_) SetLayeredWindowAttributes(hwnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA);
-            const auto cardAlpha = fadeAlpha(elapsed, remaining, timer_.restDuration(), 100);
-            for (HWND hwnd : restCards_) {
-                const auto* state = reinterpret_cast<RestWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-                if (frame != lastOverlayFrame_ || (state && state->alpha != cardAlpha)) {
-                    updateRestCue(hwnd, static_cast<BYTE>(cardAlpha));
-                }
+            if (!overlaysAlive()) {
+                if (!overlays_.empty() || !restCards_.empty()) hideOverlays();
+                showOverlays();
+                now = GetTickCount64();
             }
-            lastOverlayFrame_ = frame;
+            if (!overlays_.empty()) {
+                if (now >= lastTopmostRaise_ && (now - lastTopmostRaise_) >= 1000) {
+                    raiseOverlaysTopmost();
+                    lastTopmostRaise_ = now;
+                }
+                const auto remaining = timer_.remaining(now);
+                const auto elapsed = now >= overlayStarted_ ? now - overlayStarted_ : 0;
+                const auto alpha = fadeAlpha(elapsed, remaining, timer_.restDuration(), settings_.opacity);
+                const auto frame = now / 100;
+                for (HWND hwnd : overlays_) SetLayeredWindowAttributes(hwnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA);
+                const auto cardAlpha = fadeAlpha(elapsed, remaining, timer_.restDuration(), 100);
+                for (HWND hwnd : restCards_) {
+                    const auto* state = reinterpret_cast<RestWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+                    if (frame != lastOverlayFrame_ || (state && state->alpha != cardAlpha)) {
+                        updateRestCue(hwnd, static_cast<BYTE>(cardAlpha));
+                    }
+                }
+                lastOverlayFrame_ = frame;
+            }
         } else if (!overlays_.empty() || !restCards_.empty()) {
             hideOverlays();
         }
@@ -1085,7 +1148,21 @@ private:
         case WM_SETCURSOR:
             SetCursor(LoadCursorW(nullptr, IDC_ARROW));
             return TRUE;
+        case WM_RBUTTONDOWN:
+            if (state && state->engine) {
+                const auto now = GetTickCount64();
+                const auto elapsed = now >= state->engine->overlayStarted_ ? (now - state->engine->overlayStarted_) : 0;
+                if (elapsed >= 250) state->rightPressed = true;
+            }
+            return 0;
         case WM_RBUTTONUP:
+            if (state && state->engine && state->rightPressed) {
+                state->rightPressed = false;
+                if (!state->engine->forceRestActive()) {
+                    PostMessageW(state->engine->hostWindow_, MsgOverlaySkip, 0, 0);
+                }
+            }
+            return 0;
         case WM_CLOSE:
             if (state && state->engine && !state->engine->forceRestActive()) {
                 PostMessageW(state->engine->hostWindow_, MsgOverlaySkip, 0, 0);
@@ -1197,7 +1274,7 @@ private:
             self->mainWindow_ = nullptr;
             self->setVisualBusy(!self->overlays_.empty());
             self->updateAdaptiveTimer();
-            self->releaseGdiplusIfIdle();
+            self->releaseVisualsIfIdle();
             self->publishSnapshot();
             return 0;
         }
@@ -1398,6 +1475,7 @@ private:
     bool fittingWindow_ = false;
     bool restoreSettingsAfterRest_ = false;
     ULONGLONG overlayStarted_ = 0;
+    ULONGLONG lastTopmostRaise_ = 0;
     std::uint64_t lastOverlayFrame_ = 0;
     std::wstring lastStatus_;
 

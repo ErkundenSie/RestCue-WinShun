@@ -8,13 +8,29 @@ $ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class Win32Check {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-    [DllImport("user32.dll")]
-    public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll")]
-    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    public static IntPtr FindForPid(int targetPid, string cls) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if ((int)pid == targetPid) {
+                var sb = new StringBuilder(128);
+                GetClassName(h, sb, 128);
+                if (sb.ToString() == cls) { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 "@
 
@@ -78,7 +94,7 @@ try {
     Write-Host "[1] Startup idle (background timer only): Private=$($mIdle.PrivateMB) MB, WS=$($mIdle.WorkingSetMB) MB, Handles=$($mIdle.Handles), Threads=$($mIdle.Threads)"
 
     # Verify NO settings window or overlay exists on startup
-    if ([Win32Check]::FindWindow("RestCuePlugin.SettingsWindow", [NullString]::Value) -ne [IntPtr]::Zero) {
+    if ([Win32Check]::FindForPid($proc.Id, "RestCuePlugin.SettingsWindow") -ne [IntPtr]::Zero) {
         throw "Settings window should NOT exist at startup"
     }
 
@@ -86,7 +102,7 @@ try {
     Send-Rpc @{ jsonrpc = "2.0"; id = 2; method = "showSettings"; params = @{} }
     $null = Read-Response 2
     Start-Sleep -Milliseconds 400
-    $settingsHwnd = [Win32Check]::FindWindow("RestCuePlugin.SettingsWindow", [NullString]::Value)
+    $settingsHwnd = [Win32Check]::FindForPid($proc.Id, "RestCuePlugin.SettingsWindow")
     if ($settingsHwnd -eq [IntPtr]::Zero -or -not [Win32Check]::IsWindowVisible($settingsHwnd)) {
         throw "Settings window did not open via showSettings"
     }
@@ -96,7 +112,7 @@ try {
     # Close settings window (WM_CLOSE = 0x0010)
     [Win32Check]::PostMessage($settingsHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 350
-    if ([Win32Check]::FindWindow("RestCuePlugin.SettingsWindow", [NullString]::Value) -ne [IntPtr]::Zero) {
+    if ([Win32Check]::FindForPid($proc.Id, "RestCuePlugin.SettingsWindow") -ne [IntPtr]::Zero) {
         throw "Settings window did not destroy after WM_CLOSE"
     }
 
@@ -107,24 +123,38 @@ try {
     }
     $null = Read-Response 3
     Start-Sleep -Milliseconds 450
-    $overlayHwnd = [Win32Check]::FindWindow("RestCuePlugin.Overlay", [NullString]::Value)
-    $cardHwnd = [Win32Check]::FindWindow("RestCuePlugin.RestCard", [NullString]::Value)
+    $overlayHwnd = [Win32Check]::FindForPid($proc.Id, "RestCuePlugin.Overlay")
+    $cardHwnd = [Win32Check]::FindForPid($proc.Id, "RestCuePlugin.RestCard")
     if ($overlayHwnd -eq [IntPtr]::Zero -or $cardHwnd -eq [IntPtr]::Zero) {
         throw "Overlay or RestCard did not appear during rest_now"
     }
     $mRest = Get-MemSnapshot $proc.Id
     Write-Host "[3] Active rest overlay + ring card:     Private=$($mRest.PrivateMB) MB, WS=$($mRest.WorkingSetMB) MB, Handles=$($mRest.Handles)"
 
-    # Skip rest
-    Send-Rpc @{
-        jsonrpc = "2.0"; id = 4; method = "action"
-        params = @{ command = "restcue"; action = "default"; text = ""; item = @{ id = "skip_rest" } }
+    # Verify overlay is unowned (GW_OWNER=4) and TOPMOST + NOACTIVATE (GWL_EXSTYLE=-20)
+    if ([Win32Check]::GetWindow($overlayHwnd, 4) -ne [IntPtr]::Zero) {
+        throw "Overlay should be unowned so hidden/minimized windows cannot suppress it"
     }
-    $null = Read-Response 4
+    $exStyle = [Win32Check]::GetWindowLong($overlayHwnd, -20)
+    if (($exStyle -band 0x08000008) -ne 0x08000008) {
+        throw "Overlay missing WS_EX_TOPMOST or WS_EX_NOACTIVATE (exStyle=0x$($exStyle.ToString('X')))"
+    }
+
+    # Verify stray WM_RBUTTONUP (0x0205) without prior WM_RBUTTONDOWN does NOT dismiss overlay
+    [Win32Check]::PostMessage($overlayHwnd, 0x0205, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 200
+    if ([Win32Check]::FindForPid($proc.Id, "RestCuePlugin.Overlay") -eq [IntPtr]::Zero) {
+        throw "Stray WM_RBUTTONUP unexpectedly dismissed rest overlay"
+    }
+
+    # Verify genuine WM_RBUTTONDOWN (0x0204) + WM_RBUTTONUP (0x0205) DOES dismiss overlay
+    [Win32Check]::PostMessage($overlayHwnd, 0x0204, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 50
+    [Win32Check]::PostMessage($overlayHwnd, 0x0205, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 350
-    if ([Win32Check]::FindWindow("RestCuePlugin.Overlay", [NullString]::Value) -ne [IntPtr]::Zero -or
-        [Win32Check]::FindWindow("RestCuePlugin.RestCard", [NullString]::Value) -ne [IntPtr]::Zero) {
-        throw "Overlay or RestCard did not destroy after skip_rest"
+    if ([Win32Check]::FindForPid($proc.Id, "RestCuePlugin.Overlay") -ne [IntPtr]::Zero -or
+        [Win32Check]::FindForPid($proc.Id, "RestCuePlugin.RestCard") -ne [IntPtr]::Zero) {
+        throw "Overlay or RestCard did not destroy after genuine right-click skip"
     }
     $mAfterRest = Get-MemSnapshot $proc.Id
     Write-Host "[4] Immediately after rest ended:        Private=$($mAfterRest.PrivateMB) MB, WS=$($mAfterRest.WorkingSetMB) MB, Handles=$($mAfterRest.Handles)"
