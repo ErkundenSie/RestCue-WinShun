@@ -192,7 +192,7 @@ inline void text(Gdiplus::Graphics& g, const std::wstring& value, Gdiplus::RectF
 
 inline void mainPanel(Gdiplus::Graphics& g, float scale, const std::wstring& phase,
                       const std::wstring& countdown, bool active, int focusedControl = 0,
-                      bool zh = true, const std::wstring& versionBadge = L"v2.8.0 · Win顺插件") {
+                      bool zh = true, const std::wstring& versionBadge = L"v1.0.0 · Win顺插件") {
     using namespace Gdiplus;
     setup(g);
     g.ScaleTransform(scale, scale);

@@ -6,7 +6,7 @@
     "zh": "RestCue 休息提醒",
     "en": "RestCue"
   },
-  "version": "2.8.0",
+  "version": "1.0.0",
   "description": {
     "zh": "轻量的桌面休息提醒：青绿渐变透明进度环、多屏可调遮罩、温和眨眼提示与强制休息，不挂键盘钩子、不主动联网",
     "en": "Lightweight eye-rest reminder with translucent teal progress ring, multi-monitor dim veil, gentle blink cue, and optional forced rest"

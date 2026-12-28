@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(RestCueWinShun VERSION 2.8.0 LANGUAGES CXX)
+project(RestCueWinShun VERSION 1.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
