@@ -88,6 +88,7 @@ copy /y "plugin.json" "%DISTDIR%\plugin.json" >nul
 copy /y "%OUTDIR%\RestCuePlugin.exe" "%DISTDIR%\RestCuePlugin.exe" >nul
 copy /y "assets\restcue.png" "%DISTDIR%\icon.png" >nul
 copy /y "README.md" "%DISTDIR%\README.md" >nul
+if exist "LICENSE" copy /y "LICENSE" "%DISTDIR%\LICENSE" >nul
 
 echo.
 echo Built plugin package: %CD%\%DISTDIR%
