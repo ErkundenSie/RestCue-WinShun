@@ -1,0 +1,121 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LingCore/WinShun-plugins/main/schema/plugin.schema.json",
+  "manifest": 1,
+  "id": "erkundensie.restcue",
+  "name": {
+    "zh": "RestCue 休息提醒",
+    "en": "RestCue"
+  },
+  "version": "2.8.0",
+  "description": {
+    "zh": "轻量的桌面休息提醒：青绿渐变透明进度环、多屏可调遮罩、温和眨眼提示与强制休息，不挂键盘钩子、不主动联网",
+    "en": "Lightweight eye-rest reminder with translucent teal progress ring, multi-monitor dim veil, gentle blink cue, and optional forced rest"
+  },
+  "author": "ErkundenSie",
+  "homepage": "https://github.com/ErkundenSie/RestCue-WinShun",
+  "license": "MIT",
+  "icon": "icon.png",
+  "minWinShun": "0.55.0",
+  "runtime": {
+    "mode": "resident",
+    "program": "RestCuePlugin.exe",
+    "start": "eager",
+    "sandbox": "normal",
+    "timeoutMs": 3000,
+    "idleExitSec": 0,
+    "memoryMB": 128
+  },
+  "permissions": ["ui"],
+  "settingsWindow": true,
+  "trayMenu": {
+    "zh": "RestCue 休息提醒",
+    "en": "RestCue"
+  },
+  "commands": [
+    {
+      "id": "restcue",
+      "keyword": ["rest", "restcue", "休息提醒"],
+      "title": {
+        "zh": "RestCue 休息提醒",
+        "en": "RestCue"
+      },
+      "description": {
+        "zh": "查看休息倒计时、打开设置窗口、立即休息、暂停/继续或跳过本次休息",
+        "en": "View break countdown, open settings window, rest now, pause/resume, or skip current rest"
+      },
+      "icon": "icon.png",
+      "hint": {
+        "zh": "输入筛选操作，Enter 执行",
+        "en": "Filter actions, press Enter to run"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "workMinutes",
+      "type": "number",
+      "title": {
+        "zh": "专注时长",
+        "en": "Work interval"
+      },
+      "hint": {
+        "zh": "每轮专注的分钟数（1～1440 分钟）",
+        "en": "Minutes per focus session (1–1440)"
+      },
+      "default": 30,
+      "min": 1,
+      "unit": {
+        "zh": "分钟",
+        "en": "min"
+      }
+    },
+    {
+      "key": "restSeconds",
+      "type": "number",
+      "title": {
+        "zh": "休息时长",
+        "en": "Rest duration"
+      },
+      "hint": {
+        "zh": "每次休息的总秒数（1～7200 秒，即 1 秒～120 分钟）；也可在独立设置窗口按分/秒输入",
+        "en": "Total rest duration in seconds (1–7200, up to 120 min); also editable as min/sec in the RestCue settings window"
+      },
+      "default": 10,
+      "min": 1,
+      "unit": {
+        "zh": "秒",
+        "en": "s"
+      }
+    },
+    {
+      "key": "opacity",
+      "type": "number",
+      "title": {
+        "zh": "遮罩浓度",
+        "en": "Overlay opacity"
+      },
+      "hint": {
+        "zh": "10%–95% · 仅影响桌面背景暗度，不降低圆环和倒计时清晰度",
+        "en": "10%–95% · dims the background only without reducing ring or timer clarity"
+      },
+      "default": 70,
+      "min": 10,
+      "max": 95,
+      "step": 1,
+      "unit": "%"
+    },
+    {
+      "key": "forceRest",
+      "type": "bool",
+      "title": {
+        "zh": "强制休息",
+        "en": "Force rest"
+      },
+      "hint": {
+        "zh": "启用后，休息期间不能通过暂停或右键单击浮窗提前跳过",
+        "en": "When enabled, breaks cannot be paused or skipped early by right-clicking the overlay"
+      },
+      "default": false
+    }
+  ]
+}
